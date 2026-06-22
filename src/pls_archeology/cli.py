@@ -128,12 +128,30 @@ def main() -> None:
         help="Use mock LLM client — no API calls, instant, for CI / testing",
     )
 
+    ui_parser = sub.add_parser("ui", help="Launch the Streamlit browser UI")
+    ui_parser.add_argument(
+        "--port", type=int, default=8501, help="Port to listen on (default 8501)"
+    )
+
     args = parser.parse_args()
     if args.command == "analyze":
         _run_analyze(args)
+    elif args.command == "ui":
+        _run_ui(args)
     else:
         parser.print_help()
         sys.exit(0)
+
+
+def _run_ui(args: argparse.Namespace) -> None:
+    import subprocess
+    ui_app = Path(__file__).parent.parent.parent / "ui" / "app.py"
+    if not ui_app.exists():
+        print(f"ERROR: UI app not found at {ui_app}", file=sys.stderr)
+        sys.exit(1)
+    cmd = [sys.executable, "-m", "streamlit", "run", str(ui_app), "--server.port", str(args.port)]
+    _progress(f"Launching UI at http://localhost:{args.port}")
+    subprocess.run(cmd)
 
 
 if __name__ == "__main__":

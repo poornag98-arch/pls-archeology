@@ -27,6 +27,28 @@ pytest          # 107 tests, zero API calls (mock client)
 
 ---
 
+## Browser UI (Streamlit)
+
+```bash
+pip install -e ".[ui]"        # adds streamlit + streamlit-agraph
+
+pls-arch ui                   # opens http://localhost:8501
+# or directly:
+streamlit run ui/app.py
+```
+
+Point at a folder, click **Run Analysis**, then browse:
+
+| Page | What you see |
+|---|---|
+| Home | Folder input, mock/real LLM toggle, progress bar, summary metrics |
+| Objects | Searchable, filterable table — click a row to open detail |
+| Detail | Tabs: Documentation (params, tables, logic) · Migration & Transpilation (risks, before/after SQL) · Dependencies (callers, callees, tables, downstream impact) |
+| Graph | Interactive force graph (Call Graph or Table Access) via streamlit-agraph; Mermaid text fallback |
+| Scorecard | Complexity distribution bar chart, top Oracle constructs, per-object table |
+
+---
+
 ## CLI usage
 
 ### Generate a report (mock LLM — no API key needed)
