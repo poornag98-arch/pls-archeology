@@ -1,0 +1,121 @@
+"""
+pls-arch CLI
+  pls-arch analyze <dir> [--out report.html] [--format html|md|both] [--mock]
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+from pathlib import Path
+
+
+def _progress(msg: str, end: str = "\n") -> None:
+    print(msg, end=end, flush=True)
+
+
+def _run_analyze(args: argparse.Namespace) -> None:
+    from pls_archeology.analysis.analyzer import analyze_inventory
+    from pls_archeology.analysis.client import AnthropicLLMClient, MockLLMClient
+    from pls_archeology.aggregation.report_html import build_html
+    from pls_archeology.aggregation.report_md import build_markdown
+    from pls_archeology.graph.builder import build_graph
+    from pls_archeology.parser.extractor import extract_inventory
+
+    source_dir = Path(args.dir).resolve()
+    if not source_dir.is_dir():
+        print(f"ERROR: {source_dir} is not a directory", file=sys.stderr)
+        sys.exit(1)
+
+    out_path = Path(args.out)
+    fmt: str = args.format
+
+    # Determine output format from extension if not specified
+    if fmt == "auto":
+        fmt = "md" if out_path.suffix.lower() == ".md" else "html"
+
+    _progress(f"[1/4] Extracting objects from {source_dir} …", end=" ")
+    inventory = extract_inventory(source_dir)
+    _progress(f"{len(inventory.objects)} objects found")
+
+    _progress("[2/4] Building knowledge graph …", end=" ")
+    G = build_graph(inventory)
+    plsql_nodes = sum(1 for _, d in G.nodes(data=True) if d.get("node_type") == "plsql_object")
+    table_nodes = sum(1 for _, d in G.nodes(data=True) if d.get("node_type") == "table")
+    _progress(f"{plsql_nodes} object nodes, {table_nodes} table nodes")
+
+    if args.mock:
+        client = MockLLMClient()
+        model_label = "mock"
+        _progress("[3/4] Analyzing with mock LLM client …", end=" ")
+    else:
+        api_key = os.environ.get("ANTHROPIC_API_KEY")
+        if not api_key:
+            print(
+                "ERROR: ANTHROPIC_API_KEY not set. "
+                "Use --mock to run without an API key.",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+        client = AnthropicLLMClient(api_key=api_key)
+        model_label = "claude-sonnet-4-6"
+        _progress("[3/4] Analyzing with Anthropic claude-sonnet-4-6 …")
+
+    run = analyze_inventory(inventory, G, client, model_used=model_label)
+    ok = len(run.results)
+    err = len(run.errors)
+    _progress(f"    {ok} objects analyzed, {err} error(s)")
+    if run.errors:
+        for key, msg in run.errors.items():
+            _progress(f"    [!] {key}: {msg}")
+
+    _progress("[4/4] Generating report …", end=" ")
+
+    if fmt in ("html", "both"):
+        html_path = out_path if fmt == "html" else out_path.with_suffix(".html")
+        html_path.write_text(build_html(inventory, G, run), encoding="utf-8")
+        _progress(f"[ok] HTML -> {html_path}")
+
+    if fmt in ("md", "both"):
+        md_path = out_path if fmt == "md" else out_path.with_suffix(".md")
+        md_path.write_text(build_markdown(inventory, G, run), encoding="utf-8")
+        _progress(f"[ok] Markdown -> {md_path}")
+
+    if fmt == "html":
+        _progress("")
+        _progress(f"Open in browser: file:///{out_path.resolve()}")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        prog="pls-arch",
+        description="pls-archeology — Legacy PL/SQL Documentation & Migration Assistant",
+    )
+    sub = parser.add_subparsers(dest="command", metavar="COMMAND")
+
+    analyze = sub.add_parser("analyze", help="Analyze a directory of PL/SQL source files")
+    analyze.add_argument("dir", help="Directory containing .sql / .pks / .pkb files")
+    analyze.add_argument(
+        "--out", default="report.html",
+        help="Output file path (default: report.html)",
+    )
+    analyze.add_argument(
+        "--format", choices=["html", "md", "both", "auto"], default="auto",
+        help="Output format (default: auto-detect from --out extension)",
+    )
+    analyze.add_argument(
+        "--mock", action="store_true",
+        help="Use mock LLM client — no API calls, instant, for CI / testing",
+    )
+
+    args = parser.parse_args()
+    if args.command == "analyze":
+        _run_analyze(args)
+    else:
+        parser.print_help()
+        sys.exit(0)
+
+
+if __name__ == "__main__":
+    main()
