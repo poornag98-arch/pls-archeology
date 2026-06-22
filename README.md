@@ -1,122 +1,144 @@
 # pls-archeology
 
-Legacy PL/SQL Documentation & Migration Assistant.
+**Legacy PL/SQL Documentation & Migration Assistant**
 
-Ingests Oracle PL/SQL source files, builds a structured object inventory and dependency graph,
-then uses Claude to explain each object, score migration complexity, and generate a PostgreSQL
-migration plan — all grounded in statically-extracted structure, never hallucinated.
+Oracle PL/SQL codebases age poorly. Business logic accumulates across hundreds of
+undocumented stored procedures; nobody knows what calls what; a migration to PostgreSQL
+feels impossible because the codebase is the only spec.
 
----
+`pls-archeology` solves this in five layers, each grounded in the previous one:
 
-## Quick start
-
-```bash
-python -m venv .venv
-# Windows
-.venv\Scripts\activate
-# macOS / Linux
-source .venv/bin/activate
-
-pip install -e ".[dev]"
-
-cp .env.example .env
-# edit .env and add your ANTHROPIC_API_KEY
-
-pytest          # 107 tests, zero API calls (mock client)
-```
+1. **Static extraction** — parse every `.sql`, `.pks`, `.pkb` file into a typed object
+   inventory. This layer is the *single source of truth*: LLM steps never fabricate
+   structure that the parser did not first find.
+2. **Knowledge graph** — build a networkx `MultiDiGraph` where objects are nodes and
+   call / table-access relationships are typed edges.
+3. **LLM analysis** — send each object its source, its static facts, and its resolved
+   dependency signatures (nothing more) to `claude-sonnet-4-6`. Hallucinated table
+   names are cross-checked against the parser and surfaced as explicit flags.
+4. **Migration scorecard + transpilation** — detect Oracle-specific constructs by regex,
+   assign effort weights, auto-transpile portable SQL portions to PostgreSQL via
+   `sqlglot`, and list every gap that requires manual rewriting.
+5. **PL/pgSQL draft** — the LLM drafts a PostgreSQL equivalent, grounded in steps 1–4.
+   Every draft carries a mandatory disclaimer and an effort estimate calculated
+   purely from static data.
 
 ---
 
-## Browser UI (Streamlit)
+## Demo in two commands
 
 ```bash
-pip install -e ".[ui]"        # adds streamlit + streamlit-agraph
-
-pls-arch ui                   # opens http://localhost:8501
-# or directly:
-streamlit run ui/app.py
+pip install -e .
+pls-arch analyze tests/fixtures --out demo.html --mock
+# then open demo.html in any browser
 ```
 
-Point at a folder, click **Run Analysis**, then browse:
+No API key needed. The `--mock` flag uses canned structured responses so the full
+pipeline runs instantly, offline, and reproducibly. The bundled fixtures cover a
+standalone procedure, a package spec + body with four subprograms, and a trigger —
+all with intentionally injected Oracle-specific constructs.
 
-| Page | What you see |
-|---|---|
-| Home | Folder input, mock/real LLM toggle, progress bar, summary metrics |
-| Objects | Searchable, filterable table — click a row to open detail |
-| Detail | Tabs: Documentation (params, tables, logic) · Migration & Transpilation (risks, before/after SQL) · Dependencies (callers, callees, tables, downstream impact) |
-| Graph | Interactive force graph (Call Graph or Table Access) via streamlit-agraph; Mermaid text fallback |
-| Scorecard | Complexity distribution bar chart, top Oracle constructs, per-object table |
-
----
-
-## CLI usage
-
-### Generate a report (mock LLM — no API key needed)
+To run with a real key:
 
 ```bash
-pls-arch analyze path/to/plsql/ --out report.html --mock
+export ANTHROPIC_API_KEY=sk-ant-...     # or set in .env
+pls-arch analyze tests/fixtures --out demo.html
 ```
-
-### Generate a report with Claude
-
-```bash
-export ANTHROPIC_API_KEY=sk-ant-...
-pls-arch analyze path/to/plsql/ --out report.html
-```
-
-### Markdown output
-
-```bash
-pls-arch analyze path/to/plsql/ --out report.md
-```
-
-### Both formats
-
-```bash
-pls-arch analyze path/to/plsql/ --out report --format both
-# writes report.html and report.md
-```
-
-The HTML report is self-contained with inline CSS. Mermaid diagrams require
-internet access for the rendering script (cdn.jsdelivr.net).
-
----
-
-## What the report contains
-
-- **Executive summary** — object counts by type, tables referenced, top fan-in objects,
-  Oracle construct inventory, migration risk flag count
-- **Dependency diagrams** — call graph and object→table access graph (Mermaid)
-- **Per-object analysis** — for each procedure, function, trigger, and package:
-  - Purpose (LLM, grounded in source)
-  - Parameters, return type, tables touched (static parser — authoritative)
-  - Logic summary, side effects, migration risks, candidate tests (LLM)
-  - **Hallucination flag** — any table the LLM named that the parser did NOT find
-    is highlighted prominently as an unverified claim
-
-Facts from the static parser are marked **📊 Parser**; LLM-derived content is
-marked **🤖 LLM** throughout the report.
-
----
-
-## Screenshot
-
-<!-- TODO: replace with actual screenshot after first real run -->
-![Report screenshot placeholder](docs/screenshot-placeholder.png)
 
 ---
 
 ## Architecture
 
-See [CLAUDE.md](CLAUDE.md) for the full layered design and development conventions.
+```mermaid
+flowchart TD
+    SRC["📁 Legacy PL/SQL source\n.sql · .pks · .pkb"]
 
-| Layer | Status |
-|---|---|
-| Static parser / extractor | ✅ complete (`parser/`) |
-| Knowledge graph | ✅ complete (`graph/`) |
-| LLM analysis layer | ✅ complete (`analysis/`) |
-| Aggregation + HTML/MD reporting | ✅ complete (`aggregation/`) |
-| FastAPI endpoints | 🔲 planned (`api/`) |
+    subgraph P1 ["Layer 1 — Static Parser  (authoritative, no LLM)"]
+        EXT["sqlglot + regex extractor\nobject inventory · param types · table refs · oracle flags"]
+    end
+
+    subgraph P2 ["Layer 2 — Knowledge Graph"]
+        GRP["networkx MultiDiGraph\ncall edges · reads/writes edges · topological queries"]
+    end
+
+    subgraph P3 ["Layer 3 — LLM Analysis  (grounded in layers 1-2)"]
+        ANA["claude-sonnet-4-6  ·  tool_choice=required\npurpose · logic · risks · hallucination cross-check"]
+        SCO["Migration scorecard\nOracle construct weights · complexity level · effort estimate"]
+        TRP["sqlglot transpilation\nbefore/after SQL · gap list"]
+        DRF["PL/pgSQL draft\nMOCK DISCLAIMER attached · untranslated items listed"]
+    end
+
+    subgraph P4 ["Layer 4 — Aggregation & UI"]
+        REP["Standalone HTML report\nMermaid diagrams · inline CSS · complexity badges"]
+        STR["Streamlit browser UI\nobject list · detail tabs · interactive graph"]
+        CLI["pls-arch CLI\nanalyze · ui · --mock · --draft-target"]
+    end
+
+    SRC --> EXT --> GRP
+    GRP --> ANA & SCO & TRP
+    ANA & SCO & TRP --> DRF
+    DRF --> REP & STR & CLI
+```
+
+**Grounding principle** — the static parser runs first and is the only component that
+reads source files. The LLM receives dependency-resolved context assembled by the
+parser; it does not invent table names, call chains, or parameter lists.  
+Every LLM call uses enforced structured output (`tool_choice=required`) and is
+independently testable with `MockLLMClient` — zero API calls in the normal test suite.
+
+---
+
+## What the report contains
+
+The generated HTML report (95 KB for the bundled fixtures) includes:
+
+| Section | Source | Content |
+|---|---|---|
+| Executive summary | 📊 Parser | Object counts, tables, fan-in ranking, Oracle construct inventory |
+| Complexity scorecard | 📊 Parser | LOW / MEDIUM / HIGH distribution, effort estimates, hotspot list |
+| Dependency diagrams | 📊 Parser | Mermaid call graph + table-access graph |
+| Per-object docs | 🤖 LLM | Purpose, logic summary, side effects, candidate tests |
+| Hallucination flags | Cross-check | Tables LLM cited that the parser did NOT find |
+| Migration risks | 🤖 LLM | Oracle-specific patterns flagged with PostgreSQL guidance |
+| SQL transpilation | 📊 sqlglot | Before/after pairs; gap list with reasons |
+| PL/pgSQL draft | 🤖 LLM | Draft code marked `!! DRAFT !! requires human review` |
+
+Facts from the static parser are badged **📊 Parser**; LLM-derived content is badged
+**🤖 LLM** throughout, so the reader always knows the provenance of each claim.
+
+---
+
+## Full setup
+
+```bash
+# 1. Clone and install (core — no UI dependencies)
+git clone <repo>
+cd pls-archeology
+pip install -e .
+
+# 2. Run the test suite — no API key, no network, instant
+pytest                    # 181 tests, all mock clients
+
+# 3. Generate the demo report against bundled fixtures
+pls-arch analyze tests/fixtures --out demo.html --mock
+
+# 4. (Optional) Install UI extras and launch the browser app
+pip install -e ".[ui]"
+pls-arch ui               # opens http://localhost:8501
+```
+
+### With a real API key
+
+```bash
+export ANTHROPIC_API_KEY=sk-ant-...
+pls-arch analyze path/to/your/plsql/ --out report.html
+```
+
+### dbt model target (experimental — for pure-query objects)
+
+```bash
+pls-arch analyze tests/fixtures --out report.html --draft-target dbt --mock
+```
 
 ---
 
@@ -124,29 +146,73 @@ See [CLAUDE.md](CLAUDE.md) for the full layered design and development conventio
 
 ```
 src/pls_archeology/
-  parser/        # splitter, header_parser, sql_parser, heuristic, extractor, store
-  graph/         # builder (MultiDiGraph), queries, mermaid exporter
-  analysis/      # models, client (Anthropic + Mock), context assembler, analyzer, store
-  aggregation/   # stats, report_html, report_md
-  cli.py         # pls-arch entry point
+  parser/
+    extractor.py        # orchestrator — scan → split → parse
+    splitter.py         # regex block extraction; package-body sub-object depth counter
+    header_parser.py    # heuristic param / return-type extraction
+    sql_parser.py       # sqlglot table-ref extraction from embedded SQL
+    heuristic.py        # call-edge + oracle-flag regex (strips literals/comments)
+    scorecard.py        # 20 Oracle construct detectors, weighted effort scoring
+    transpiler.py       # sqlglot Oracle→PG; 16 gap detectors with reasons
+    store.py            # SQLite persistence (objects, parameters, table_refs, scorecard)
+    models.py           # Pydantic data models with ExtractionConfidence per field
+
+  graph/
+    builder.py          # MultiDiGraph — two-pass (nodes then edges); callee resolution
+    queries.py          # callers_of, callees_of, tables_touched_by, downstream_of
+    mermaid.py          # export_call_graph, export_table_graph
+
+  analysis/
+    client.py           # LLMClient Protocol; AnthropicLLMClient; MockLLMClient
+    context.py          # prompt assembly — source + static facts + callee signatures
+    analyzer.py         # JSON parse + retry; hallucination cross-check
+    pg_drafter.py       # PL/pgSQL draft; effort estimation (static-only); MockDraftClient
+    store.py            # analysis SQLite persistence
+
+  aggregation/
+    stats.py            # executive-summary statistics
+    report_html.py      # standalone HTML (inline CSS, Mermaid CDN)
+    report_md.py        # Markdown with fenced Mermaid blocks
+
+  cli.py                # pls-arch entry point (analyze + ui subcommands)
+
+ui/
+  app.py                # Streamlit home / run page
+  pages/
+    1_Objects.py        # searchable, filterable object table
+    2_Detail.py         # 4-tab detail view (docs · migration · draft · deps)
+    3_Graph.py          # streamlit-agraph interactive force graph
+    4_Scorecard.py      # complexity distribution + per-object table
+
 tests/
-  fixtures/      # archive_old_orders.sql, pkg_order_mgmt.pks/.pkb, trg_orders_audit.sql
-  test_parser/   test_graph/   test_analysis/   test_aggregation/
+  fixtures/             # archive_old_orders.sql, pkg_order_mgmt.pks/.pkb, trg_orders_audit.sql
+  conftest.py           # session-scoped fixtures exposing fixture SQL text
+  test_parser/          # extractor, splitter, scorecard, transpiler, store (71 tests)
+  test_graph/           # builder, queries, mermaid (38 tests)
+  test_analysis/        # client, analyzer, pg_drafter (51 tests)
+  test_aggregation/     # stats, report HTML + MD (21 tests)
 ```
 
 ---
 
-## Development
+## CI
 
-```bash
-pytest                  # run all 107 tests
-pytest tests/test_analysis/    # analysis layer only
-pls-arch analyze tests/fixtures --out demo.html --mock
+Tests run on every push via GitHub Actions. No API key or network access is required —
+the full suite uses `MockLLMClient` and `MockDraftClient`.
+
+```
+pip install -e ".[dev]"
+pytest   # 181 tests, ~1.5 s
 ```
 
-To test with a real API key:
+See [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
 
-```bash
-export ANTHROPIC_API_KEY=sk-ant-...
-pls-arch analyze tests/fixtures --out demo.html
-```
+---
+
+## Design conventions (see also [CLAUDE.md](CLAUDE.md))
+
+- **Static layer is authoritative.** The LLM never invents structure the parser did not find.
+- **Every LLM call uses enforced structured output.** `tool_choice=required` with a typed JSON schema — no freeform parsing.
+- **Every LLM call is testable offline.** Functions accept an injected client; `MockLLMClient` / `MockDraftClient` return fixture JSON.
+- **Vertical slices with passing tests.** Each layer was complete and tested before the next began.
+- **`ExtractionConfidence` on every field.** `PARSED` (sqlglot AST) vs `HEURISTIC` (regex) — the data model never overstates certainty.
