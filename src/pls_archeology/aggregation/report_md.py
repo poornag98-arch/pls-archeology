@@ -7,6 +7,7 @@ import networkx as nx
 from pls_archeology.analysis.models import AnalysisRun, ObjectAnalysis
 from pls_archeology.graph.mermaid import export_call_graph, export_table_graph
 from pls_archeology.parser.models import ObjectInventory, PlsqlObject
+from pls_archeology.parser.scorecard import Scorecard
 from .stats import compute
 
 
@@ -81,6 +82,7 @@ def build_markdown(
     inventory: ObjectInventory,
     G: nx.MultiDiGraph,
     run: AnalysisRun,
+    scorecard: Scorecard | None = None,
 ) -> str:
     stats = compute(inventory, G, run)
     lines: list[str] = []
@@ -115,6 +117,27 @@ def build_markdown(
         for flag, cnt in sorted(stats["construct_counts"].items(), key=lambda x: -x[1]):
             lines.append(f"- `{flag}`: {cnt}")
 
+    if scorecard:
+        r = scorecard.rollup
+        lines += [
+            "",
+            "## Migration Complexity Scorecard",
+            "",
+            "> Scores derived from static analysis only — no LLM.",
+            "",
+            "| Complexity | Count | % |",
+            "|------------|-------|---|",
+            f"| 🟢 Low | {r.by_complexity.get('low', 0)} | {r.by_complexity_pct.get('low', 0)}% |",
+            f"| 🟡 Medium | {r.by_complexity.get('medium', 0)} | {r.by_complexity_pct.get('medium', 0)}% |",
+            f"| 🔴 High | {r.by_complexity.get('high', 0)} | {r.by_complexity_pct.get('high', 0)}% |",
+            "",
+        ]
+        if r.top_constructs:
+            lines.append("**Most common Oracle constructs:**")
+            for c in r.top_constructs[:6]:
+                lines.append(f"- `{c['id']}` — {c['label']} ({c['count']} object(s))")
+            lines.append("")
+
     lines += [
         "",
         "## Call Graph",
@@ -134,9 +157,21 @@ def build_markdown(
     ]
 
     by_label = {k: v for k, v in run.results.items()}
+    sc_scores = scorecard.scores if scorecard else {}
     for obj in sorted(inventory.objects, key=lambda o: (o.object_type.value, o.name)):
         from pls_archeology.analysis.analyzer import _label
         label = _label(obj)
-        lines.append(_obj_section(obj, by_label.get(label)))
+        ms = sc_scores.get(label)
+        section = _obj_section(obj, by_label.get(label))
+        if ms and ms.construct_hits:
+            badge = {"low": "🟢 LOW", "medium": "🟡 MEDIUM", "high": "🔴 HIGH"}.get(
+                ms.complexity.value, ms.complexity.value
+            )
+            hits = ", ".join(f"`{h.construct_id}`" for h in ms.construct_hits)
+            sc_line = f"\n**Migration complexity** *(parser)*: {badge} (score {ms.raw_score}) — {hits}\n"
+            # Insert after the first heading line
+            first_newline = section.index("\n")
+            section = section[:first_newline] + sc_line + section[first_newline:]
+        lines.append(section)
 
     return "\n".join(lines)

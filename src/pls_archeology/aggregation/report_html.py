@@ -14,6 +14,7 @@ from pls_archeology.analysis.analyzer import _label as obj_label
 from pls_archeology.analysis.models import AnalysisRun, ObjectAnalysis
 from pls_archeology.graph.mermaid import export_call_graph, export_table_graph
 from pls_archeology.parser.models import ObjectInventory, PlsqlObject
+from pls_archeology.parser.scorecard import ComplexityLevel, MigrationScore, Scorecard
 from .stats import compute
 
 # ── CSS ───────────────────────────────────────────────────────────────────────
@@ -162,6 +163,79 @@ def _none_em() -> str:
     return '<em style="color:var(--muted)">none detected</em>'
 
 
+_COMPLEXITY_STYLE = {
+    ComplexityLevel.LOW:    ("background:#dcfce7;color:#166534;border:1px solid #86efac", "LOW"),
+    ComplexityLevel.MEDIUM: ("background:#fef9c3;color:#854d0e;border:1px solid #fde68a", "MEDIUM"),
+    ComplexityLevel.HIGH:   ("background:#fee2e2;color:#991b1b;border:1px solid #fca5a5", "HIGH"),
+}
+
+
+def _complexity_badge(level: ComplexityLevel) -> str:
+    style, label = _COMPLEXITY_STYLE[level]
+    return (
+        f'<span style="display:inline-block;padding:2px 10px;border-radius:100px;'
+        f'font-size:11px;font-weight:700;{style}">{label}</span>'
+    )
+
+
+def _scorecard_section(scorecard: Scorecard) -> str:
+    r = scorecard.rollup
+    total = r.total_scored or 1
+
+    def _bar(level: str, emoji: str) -> str:
+        count = r.by_complexity.get(level, 0)
+        pct = r.by_complexity_pct.get(level, 0.0)
+        colors = {"low": "#16a34a", "medium": "#ca8a04", "high": "#dc2626"}
+        color = colors.get(level, "#6366f1")
+        bar_w = max(int(pct), 2)
+        return (
+            f'<div style="margin-bottom:10px">'
+            f'<div style="display:flex;justify-content:space-between;margin-bottom:3px;font-size:13px">'
+            f'<span>{emoji} {level.upper()}</span>'
+            f'<span style="font-weight:600">{count} object{"s" if count != 1 else ""} ({pct}%)</span>'
+            f'</div>'
+            f'<div style="background:#e2e8f0;border-radius:4px;height:8px">'
+            f'<div style="background:{color};width:{bar_w}%;height:100%;border-radius:4px"></div>'
+            f'</div></div>'
+        )
+
+    bars = _bar("low", "🟢") + _bar("medium", "🟡") + _bar("high", "🔴")
+
+    top_rows = "".join(
+        f'<tr><td style="padding:4px 8px;font-size:12px;font-family:monospace">{_h(c["id"])}</td>'
+        f'<td style="padding:4px 8px;font-size:12px;color:var(--muted)">{_h(c["label"])}</td>'
+        f'<td style="padding:4px 8px;font-size:12px;font-weight:600;text-align:right">{c["count"]}</td></tr>'
+        for c in r.top_constructs[:8]
+    )
+    top_table = (
+        f'<table style="width:100%;border-collapse:collapse;margin-top:8px">'
+        f'<thead><tr style="border-bottom:1px solid var(--border)">'
+        f'<th style="padding:4px 8px;text-align:left;font-size:11px;color:var(--muted)">Construct</th>'
+        f'<th style="padding:4px 8px;text-align:left;font-size:11px;color:var(--muted)">Description</th>'
+        f'<th style="padding:4px 8px;text-align:right;font-size:11px;color:var(--muted)">Objects</th>'
+        f'</tr></thead><tbody>{top_rows}</tbody></table>'
+    ) if top_rows else "<em>none detected</em>"
+
+    hotspot_chips = " ".join(
+        f'<code style="background:var(--r-bg);color:var(--r-txt);padding:2px 8px;border-radius:4px;font-size:12px">{_h(h)}</code>'
+        for h in r.hotspots
+    ) or "<em>none</em>"
+
+    return (
+        f'<section id="scorecard">'
+        f'<h2>Migration Complexity Scorecard <span class="badge badge-parser" style="font-size:12px">📊 Parser</span></h2>'
+        f'<p style="color:var(--muted);font-size:13px;margin-bottom:16px">'
+        f'Scores are derived purely from static analysis — no LLM involved.</p>'
+        f'<div style="display:grid;grid-template-columns:1fr 1fr;gap:16px">'
+        f'<div class="card"><h3>Complexity distribution</h3><div style="margin-top:12px">{bars}</div></div>'
+        f'<div class="card"><h3>Most-common constructs</h3>{top_table}</div>'
+        f'</div>'
+        f'<div class="card" style="margin-top:12px"><h3>Hotspot objects (highest score)</h3>'
+        f'<div style="margin-top:8px">{hotspot_chips}</div></div>'
+        f'</section>'
+    )
+
+
 _TYPE_BADGE = {
     "procedure":    ("badge-proc",    "PROC"),
     "function":     ("badge-func",    "FN"),
@@ -189,21 +263,48 @@ def _anchor(obj: PlsqlObject) -> str:
 
 # ── per-object card ───────────────────────────────────────────────────────────
 
-def _obj_card(obj: PlsqlObject, analysis: ObjectAnalysis | None, errors: dict[str, str]) -> str:
+def _obj_card(
+    obj: PlsqlObject,
+    analysis: ObjectAnalysis | None,
+    errors: dict[str, str],
+    score: MigrationScore | None = None,
+) -> str:
     label = obj_label(obj)
     anchor = _anchor(obj)
     parts: list[str] = []
 
     # Card header
+    complexity_badge = _complexity_badge(score.complexity) if score else ""
     parts.append(
         f'<div class="card" id="{anchor}">'
         f'<div class="card-header">'
         f'{_type_badge(obj.object_type.value)}'
         f'<h3><code>{_h(label)}</code></h3>'
+        f'<span style="margin-left:auto">{complexity_badge}</span>'
         f'</div>'
         f'<div class="card-meta">📁 <code>{_h(obj.location.file_path)}</code>'
-        f' &nbsp;·&nbsp; lines {obj.location.start_line}–{obj.location.end_line}</div>'
+        f' &nbsp;·&nbsp; lines {obj.location.start_line}–{obj.location.end_line}'
+        + (f' &nbsp;·&nbsp; score {score.raw_score}' if score else "")
+        + '</div>'
     )
+
+    # Migration constructs (scorecard — static)
+    if score and score.construct_hits:
+        chips = "".join(
+            f'<span style="display:inline-block;padding:2px 8px;margin:2px;border-radius:4px;'
+            f'font-size:11px;font-family:monospace;background:var(--r-bg);'
+            f'color:var(--r-txt);border:1px solid var(--r-bdr)">'
+            f'{_h(h.construct_id)} <span style="opacity:.7">×{h.weight}</span></span>'
+            for h in sorted(score.construct_hits, key=lambda h: -h.weight)
+        )
+        parts.append(
+            f'<div class="sub-section">'
+            f'<div class="sub-section-header"><h4>Oracle constructs (migration targets)</h4>'
+            f'<span class="badge badge-parser">📊 Parser</span></div>'
+            f'<div style="margin-top:4px">{chips}</div>'
+            f'<div style="font-size:12px;color:var(--muted);margin-top:6px;font-style:italic">'
+            f'{_h(score.rationale)}</div></div>'
+        )
 
     # Error notice
     if label in errors:
@@ -354,6 +455,7 @@ def _sidebar(inventory: ObjectInventory, stats: dict) -> str:
         f'<p title="{_h(inventory.source_dir)}">{_h(inventory.source_dir)}</p>'
         f'</div>',
         '<a href="#summary">Executive Summary</a>',
+        '<a href="#scorecard">Migration Scorecard</a>',
         '<a href="#diagrams">Dependency Diagrams</a>',
         '<div class="sidebar-section">Objects</div>',
     ]
@@ -372,6 +474,7 @@ def build_html(
     inventory: ObjectInventory,
     G: nx.MultiDiGraph,
     run: AnalysisRun,
+    scorecard: Scorecard | None = None,
 ) -> str:
     stats = compute(inventory, G, run)
     by_label = dict(run.results)
@@ -449,9 +552,20 @@ def build_html(
         f'</section>'
     )
 
+    # Scorecard section
+    scorecard_html = _scorecard_section(scorecard) if scorecard else ""
+
     # Objects
     sorted_objs = sorted(inventory.objects, key=lambda o: (o.object_type.value, o.name))
-    obj_cards = "".join(_obj_card(obj, by_label.get(obj_label(obj)), run.errors) for obj in sorted_objs)
+    obj_cards = "".join(
+        _obj_card(
+            obj,
+            by_label.get(obj_label(obj)),
+            run.errors,
+            scorecard.scores.get(obj_label(obj)) if scorecard else None,
+        )
+        for obj in sorted_objs
+    )
     objects_html = f'<section id="objects"><h2>Object Analysis</h2>{obj_cards}</section>'
 
     meta = (
@@ -473,6 +587,7 @@ def build_html(
 {sidebar_html}
 <main class="main">
 {summary_html}
+{scorecard_html}
 {diagrams_html}
 {objects_html}
 {footer}

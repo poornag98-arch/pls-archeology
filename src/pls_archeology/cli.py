@@ -22,6 +22,7 @@ def _run_analyze(args: argparse.Namespace) -> None:
     from pls_archeology.aggregation.report_md import build_markdown
     from pls_archeology.graph.builder import build_graph
     from pls_archeology.parser.extractor import extract_inventory
+    from pls_archeology.parser.scorecard import build_scorecard
 
     source_dir = Path(args.dir).resolve()
     if not source_dir.is_dir():
@@ -45,10 +46,19 @@ def _run_analyze(args: argparse.Namespace) -> None:
     table_nodes = sum(1 for _, d in G.nodes(data=True) if d.get("node_type") == "table")
     _progress(f"{plsql_nodes} object nodes, {table_nodes} table nodes")
 
+    _progress("[3/5] Building migration scorecard …", end=" ")
+    scorecard = build_scorecard(inventory)
+    r = scorecard.rollup
+    _progress(
+        f"low={r.by_complexity.get('low', 0)} "
+        f"medium={r.by_complexity.get('medium', 0)} "
+        f"high={r.by_complexity.get('high', 0)}"
+    )
+
     if args.mock:
         client = MockLLMClient()
         model_label = "mock"
-        _progress("[3/4] Analyzing with mock LLM client …", end=" ")
+        _progress("[4/5] Analyzing with mock LLM client …", end=" ")
     else:
         api_key = os.environ.get("ANTHROPIC_API_KEY")
         if not api_key:
@@ -60,7 +70,7 @@ def _run_analyze(args: argparse.Namespace) -> None:
             sys.exit(1)
         client = AnthropicLLMClient(api_key=api_key)
         model_label = "claude-sonnet-4-6"
-        _progress("[3/4] Analyzing with Anthropic claude-sonnet-4-6 …")
+        _progress("[4/5] Analyzing with Anthropic claude-sonnet-4-6 …")
 
     run = analyze_inventory(inventory, G, client, model_used=model_label)
     ok = len(run.results)
@@ -70,16 +80,16 @@ def _run_analyze(args: argparse.Namespace) -> None:
         for key, msg in run.errors.items():
             _progress(f"    [!] {key}: {msg}")
 
-    _progress("[4/4] Generating report …", end=" ")
+    _progress("[5/5] Generating report …", end=" ")
 
     if fmt in ("html", "both"):
         html_path = out_path if fmt == "html" else out_path.with_suffix(".html")
-        html_path.write_text(build_html(inventory, G, run), encoding="utf-8")
+        html_path.write_text(build_html(inventory, G, run, scorecard), encoding="utf-8")
         _progress(f"[ok] HTML -> {html_path}")
 
     if fmt in ("md", "both"):
         md_path = out_path if fmt == "md" else out_path.with_suffix(".md")
-        md_path.write_text(build_markdown(inventory, G, run), encoding="utf-8")
+        md_path.write_text(build_markdown(inventory, G, run, scorecard), encoding="utf-8")
         _progress(f"[ok] Markdown -> {md_path}")
 
     if fmt == "html":

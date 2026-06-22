@@ -1,7 +1,8 @@
-"""JSON serialisation and SQLite persistence for ObjectInventory."""
+"""JSON serialisation and SQLite persistence for ObjectInventory and Scorecard."""
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from pathlib import Path
 
@@ -115,5 +116,91 @@ def load_objects_from_db(db_path: str | Path) -> list[dict]:
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
     rows = conn.execute("SELECT * FROM objects").fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+# ── Scorecard persistence ─────────────────────────────────────────────────────
+
+_SCORECARD_SCHEMA = """
+CREATE TABLE IF NOT EXISTS scorecard_results (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    object_label        TEXT NOT NULL UNIQUE,
+    object_name         TEXT NOT NULL,
+    object_type         TEXT NOT NULL,
+    parent_package      TEXT,
+    raw_score           INTEGER NOT NULL,
+    complexity          TEXT NOT NULL,
+    rationale           TEXT NOT NULL,
+    construct_hits_json TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS scorecard_rollup (
+    id                     INTEGER PRIMARY KEY AUTOINCREMENT,
+    total_scored           INTEGER NOT NULL,
+    low_count              INTEGER NOT NULL,
+    medium_count           INTEGER NOT NULL,
+    high_count             INTEGER NOT NULL,
+    low_pct                REAL NOT NULL,
+    medium_pct             REAL NOT NULL,
+    high_pct               REAL NOT NULL,
+    top_constructs_json    TEXT NOT NULL,
+    hotspots_json          TEXT NOT NULL
+);
+"""
+
+
+def persist_scorecard(scorecard: "Scorecard", db_path: str | Path) -> None:  # type: ignore[name-defined]
+    from .scorecard import Scorecard as _Scorecard
+    conn = sqlite3.connect(db_path)
+    conn.executescript(_SCHEMA + _SCORECARD_SCHEMA)
+
+    with conn:
+        conn.execute("DELETE FROM scorecard_results")
+        conn.execute("DELETE FROM scorecard_rollup")
+
+        for label, ms in scorecard.scores.items():
+            conn.execute(
+                """INSERT OR REPLACE INTO scorecard_results
+                   (object_label, object_name, object_type, parent_package,
+                    raw_score, complexity, rationale, construct_hits_json)
+                   VALUES (?,?,?,?,?,?,?,?)""",
+                (
+                    label,
+                    ms.object_name,
+                    ms.object_type,
+                    ms.parent_package,
+                    ms.raw_score,
+                    ms.complexity.value,
+                    ms.rationale,
+                    json.dumps([h.model_dump() for h in ms.construct_hits]),
+                ),
+            )
+
+        r = scorecard.rollup
+        conn.execute(
+            """INSERT INTO scorecard_rollup
+               (total_scored, low_count, medium_count, high_count,
+                low_pct, medium_pct, high_pct,
+                top_constructs_json, hotspots_json)
+               VALUES (?,?,?,?,?,?,?,?,?)""",
+            (
+                r.total_scored,
+                r.by_complexity.get("low", 0),
+                r.by_complexity.get("medium", 0),
+                r.by_complexity.get("high", 0),
+                r.by_complexity_pct.get("low", 0.0),
+                r.by_complexity_pct.get("medium", 0.0),
+                r.by_complexity_pct.get("high", 0.0),
+                json.dumps(r.top_constructs),
+                json.dumps(r.hotspots),
+            ),
+        )
+    conn.close()
+
+
+def load_scorecard_from_db(db_path: str | Path) -> list[dict]:
+    conn = sqlite3.connect(db_path)
+    conn.row_factory = sqlite3.Row
+    rows = conn.execute("SELECT * FROM scorecard_results").fetchall()
     conn.close()
     return [dict(r) for r in rows]
