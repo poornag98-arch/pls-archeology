@@ -24,6 +24,7 @@ def _run_analyze(args: argparse.Namespace) -> None:
     from pls_archeology.parser.extractor import extract_inventory
     from pls_archeology.parser.scorecard import build_scorecard
     from pls_archeology.parser.transpiler import transpile_inventory
+    from pls_archeology.analysis.pg_drafter import MockDraftClient, AnthropicDraftClient, draft_inventory
 
     source_dir = Path(args.dir).resolve()
     if not source_dir.is_dir():
@@ -78,9 +79,21 @@ def _run_analyze(args: argparse.Namespace) -> None:
         _progress("[4/5] Analyzing with Anthropic claude-sonnet-4-6 …")
 
     run = analyze_inventory(inventory, G, client, model_used=model_label)
+
+    # Draft generation — uses same client (mock or real)
+    if args.mock:
+        draft_client = MockDraftClient()
+    else:
+        draft_client = AnthropicDraftClient(api_key=os.environ.get("ANTHROPIC_API_KEY"))
+
+    from pls_archeology.analysis.pg_drafter import DraftTarget
+    target_str = getattr(args, "draft_target", "plpgsql")
+    draft_target = DraftTarget.DBT if target_str == "dbt" else DraftTarget.PLPGSQL
+    drafts = draft_inventory(inventory, G, draft_client, scorecard, transpilations, draft_target)
+
     ok = len(run.results)
     err = len(run.errors)
-    _progress(f"    {ok} objects analyzed, {err} error(s)")
+    _progress(f"    {ok} objects analyzed, {len(drafts)} drafts generated, {err} error(s)")
     if run.errors:
         for key, msg in run.errors.items():
             _progress(f"    [!] {key}: {msg}")
@@ -90,14 +103,14 @@ def _run_analyze(args: argparse.Namespace) -> None:
     if fmt in ("html", "both"):
         html_path = out_path if fmt == "html" else out_path.with_suffix(".html")
         html_path.write_text(
-            build_html(inventory, G, run, scorecard, transpilations), encoding="utf-8"
+            build_html(inventory, G, run, scorecard, transpilations, drafts), encoding="utf-8"
         )
         _progress(f"[ok] HTML -> {html_path}")
 
     if fmt in ("md", "both"):
         md_path = out_path if fmt == "md" else out_path.with_suffix(".md")
         md_path.write_text(
-            build_markdown(inventory, G, run, scorecard, transpilations), encoding="utf-8"
+            build_markdown(inventory, G, run, scorecard, transpilations, drafts), encoding="utf-8"
         )
         _progress(f"[ok] Markdown -> {md_path}")
 
@@ -126,6 +139,10 @@ def main() -> None:
     analyze.add_argument(
         "--mock", action="store_true",
         help="Use mock LLM client — no API calls, instant, for CI / testing",
+    )
+    analyze.add_argument(
+        "--draft-target", choices=["plpgsql", "dbt"], default="plpgsql",
+        help="Target for migration draft code (default: plpgsql)",
     )
 
     ui_parser = sub.add_parser("ui", help="Launch the Streamlit browser UI")

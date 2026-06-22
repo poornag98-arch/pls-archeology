@@ -9,6 +9,7 @@ from pls_archeology.graph.mermaid import export_call_graph, export_table_graph
 from pls_archeology.parser.models import ObjectInventory, PlsqlObject
 from pls_archeology.parser.scorecard import Scorecard
 from pls_archeology.parser.transpiler import ObjectTranspilation
+from pls_archeology.analysis.pg_drafter import MigrationDraft
 from .stats import compute
 
 
@@ -85,6 +86,7 @@ def build_markdown(
     run: AnalysisRun,
     scorecard: Scorecard | None = None,
     transpilations: dict[str, ObjectTranspilation] | None = None,
+    drafts: dict[str, MigrationDraft] | None = None,
 ) -> str:
     stats = compute(inventory, G, run)
     lines: list[str] = []
@@ -160,7 +162,8 @@ def build_markdown(
 
     by_label = {k: v for k, v in run.results.items()}
     sc_scores = scorecard.scores if scorecard else {}
-    tp_map = transpilations or {}
+    tp_map    = transpilations or {}
+    dr_map    = drafts or {}
     for obj in sorted(inventory.objects, key=lambda o: (o.object_type.value, o.name)):
         from pls_archeology.analysis.analyzer import _label
         label = _label(obj)
@@ -174,6 +177,28 @@ def build_markdown(
             sc_line = f"\n**Migration complexity** *(parser)*: {badge} (score {ms.raw_score}) — {hits}\n"
             first_newline = section.index("\n")
             section = section[:first_newline] + sc_line + section[first_newline:]
+
+        draft = dr_map.get(label)
+        if draft:
+            effort = draft.effort
+            effort_icon = {"trivial": "🟢", "low": "🔵", "medium": "🟡", "high": "🟠", "very_high": "🔴"}.get(
+                effort.level.value, "⚪"
+            )
+            section = section.rstrip("\n") + (
+                f"\n\n**Effort estimate** *(parser)*: "
+                f"{effort_icon} {effort.level.value.upper()} "
+                f"~{effort.person_days} (score {effort.combined_score})\n"
+                f"_{effort.rationale}_\n\n"
+                f"> !! DRAFT — auto-generated; requires human review before use in production. !!\n\n"
+                f"```sql\n{draft.draft_code.strip()}\n```\n"
+            )
+            if draft.notes:
+                section += "\n**Migration notes** *(LLM draft)*:\n"
+                section += "\n".join(f"- {n}" for n in draft.notes) + "\n"
+            if draft.untranslated_items:
+                section += "\n**Still requires manual attention**:\n"
+                section += "\n".join(f"- {i}" for i in draft.untranslated_items) + "\n"
+            section += "\n---\n\n"
 
         ot = tp_map.get(label)
         if ot:

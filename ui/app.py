@@ -179,6 +179,12 @@ if run_btn:
     run = analyze_inventory(inventory, G, client, model_used=model_label)
     st.session_state["analysis_run"] = run
 
+    progress.progress(87, text="Generating PL/pgSQL drafts…")
+    from pls_archeology.analysis.pg_drafter import MockDraftClient, AnthropicDraftClient, draft_inventory
+    draft_client = MockDraftClient() if use_mock else AnthropicDraftClient(api_key=os.environ.get("ANTHROPIC_API_KEY"))
+    drafts = draft_inventory(inventory, G, draft_client, scorecard, transpilations)
+    st.session_state["drafts"] = drafts
+
     progress.progress(100, text="Done!")
 
     st.success(
