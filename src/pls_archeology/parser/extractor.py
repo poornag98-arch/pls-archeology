@@ -35,7 +35,8 @@ def _block_to_plsql_object(block: ObjectBlock) -> PlsqlObject:
     obj_type = _TYPE_MAP.get(block.obj_type.upper(), ObjectType.PROCEDURE)
     params, return_type, _ = parse_header(block.obj_type, block.raw)
     table_refs = extract_table_refs(block.raw)
-    call_edges = extract_call_edges(block.raw)
+    # Package-level blocks don't make calls themselves; sub-objects do.
+    call_edges = [] if obj_type in (ObjectType.PACKAGE, ObjectType.PACKAGE_BODY) else extract_call_edges(block.raw)
     oracle_flags = extract_oracle_flags(block.raw)
 
     return PlsqlObject(

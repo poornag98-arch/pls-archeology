@@ -33,7 +33,9 @@ _BUILTINS: frozenset[str] = frozenset({
     "COMMIT", "ROLLBACK", "NULL", "OPEN", "CLOSE", "FETCH",
     "IF", "THEN", "ELSIF", "ELSE", "END", "LOOP", "WHILE", "FOR",
     "CASE", "WHEN", "EXCEPTION", "BEGIN", "DECLARE",
-    "LEVEL",
+    "IN", "OUT", "RETURN", "TYPE", "SUBTYPE", "RECORD", "CURSOR",
+    "EXCEPTION_INIT", "PRAGMA", "LEVEL", "ROWTYPE", "BULK", "COLLECT",
+    "FORALL", "PIPE", "PIPELINED", "PARALLEL_ENABLE", "DETERMINISTIC",
 })
 
 # package.proc( or bare_proc(

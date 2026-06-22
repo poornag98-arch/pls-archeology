@@ -23,44 +23,56 @@ def _resolve(G: nx.DiGraph, name: str) -> str | None:
     return None
 
 
-def callers_of(G: nx.DiGraph, obj_name: str) -> list[str]:
+def _edge_relations(G: nx.MultiDiGraph, u: str, v: str) -> list[str]:
+    """All relation labels on edges from u to v (MultiDiGraph-safe)."""
+    if not G.has_edge(u, v):
+        return []
+    return [data.get("relation", "") for data in G[u][v].values()]
+
+
+def callers_of(G: nx.MultiDiGraph, obj_name: str) -> list[str]:
     """PL/SQL objects that directly call obj_name."""
     node = _resolve(G, obj_name)
     if node is None:
         return []
     return [
         pred for pred in G.predecessors(node)
-        if G.edges[pred, node].get("relation") == REL_CALLS
+        if REL_CALLS in _edge_relations(G, pred, node)
     ]
 
 
-def callees_of(G: nx.DiGraph, obj_name: str) -> list[str]:
+def callees_of(G: nx.MultiDiGraph, obj_name: str) -> list[str]:
     """PL/SQL objects that obj_name directly calls."""
     node = _resolve(G, obj_name)
     if node is None:
         return []
     return [
         succ for succ in G.successors(node)
-        if G.edges[node, succ].get("relation") == REL_CALLS
+        if REL_CALLS in _edge_relations(G, node, succ)
         and G.nodes[succ].get("node_type") == PLSQL_NODE
     ]
 
 
-def tables_touched_by(G: nx.DiGraph, obj_name: str) -> list[dict[str, str]]:
-    """Tables (read or written) by obj_name, with relation label."""
+def tables_touched_by(G: nx.MultiDiGraph, obj_name: str) -> list[dict[str, str]]:
+    """Tables (read or written) by obj_name; may return both relations for READ_WRITE."""
     node = _resolve(G, obj_name)
     if node is None:
         return []
     results = []
+    seen: set[tuple[str, str]] = set()
     for succ in G.successors(node):
         if G.nodes[succ].get("node_type") != TABLE_NODE:
             continue
-        rel = G.edges[node, succ].get("relation", "")
-        results.append({"table": G.nodes[succ]["name"], "relation": rel})
+        for rel in _edge_relations(G, node, succ):
+            if rel in (REL_READS, REL_WRITES):
+                key = (G.nodes[succ]["name"], rel)
+                if key not in seen:
+                    seen.add(key)
+                    results.append({"table": G.nodes[succ]["name"], "relation": rel})
     return results
 
 
-def downstream_of(G: nx.DiGraph, obj_name: str) -> set[str]:
+def downstream_of(G: nx.MultiDiGraph, obj_name: str) -> set[str]:
     """
     All PL/SQL objects reachable from obj_name via call edges
     (i.e. what breaks if obj_name changes its contract).
@@ -80,7 +92,7 @@ def downstream_of(G: nx.DiGraph, obj_name: str) -> set[str]:
     }
 
 
-def upstream_of(G: nx.DiGraph, obj_name: str) -> set[str]:
+def upstream_of(G: nx.MultiDiGraph, obj_name: str) -> set[str]:
     """All PL/SQL objects that transitively depend on (call) obj_name."""
     node = _resolve(G, obj_name)
     if node is None:
@@ -94,7 +106,7 @@ def upstream_of(G: nx.DiGraph, obj_name: str) -> set[str]:
     return nx.ancestors(call_graph, node)
 
 
-def all_table_edges(G: nx.DiGraph) -> list[dict[str, str]]:
+def all_table_edges(G: nx.MultiDiGraph) -> list[dict[str, str]]:
     """All object→table edges in the graph."""
     return [
         {

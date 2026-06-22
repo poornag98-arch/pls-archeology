@@ -38,7 +38,7 @@ def table_node_id(table_name: str) -> str:
     return f"TABLE:{table_name.upper()}"
 
 
-def _resolve_callee(G: nx.DiGraph, callee_name: str, callee_package: str | None) -> str:
+def _resolve_callee(G: nx.MultiDiGraph, callee_name: str, callee_package: str | None) -> str:
     """
     Try to link an unqualified callee name to an existing graph node.
     Falls back to the bare uppercase name (creates an 'unknown' node).
@@ -60,8 +60,12 @@ def _resolve_callee(G: nx.DiGraph, callee_name: str, callee_package: str | None)
     return exact
 
 
-def build_graph(inventory: ObjectInventory) -> nx.DiGraph:
-    G: nx.DiGraph = nx.DiGraph()
+def build_graph(inventory: ObjectInventory) -> nx.MultiDiGraph:
+    """
+    Returns a MultiDiGraph so that a single (object, table) pair can carry
+    both a 'reads' and a 'writes' edge when the access type is READ_WRITE.
+    """
+    G: nx.MultiDiGraph = nx.MultiDiGraph()
 
     # Pass 1 — object nodes
     for obj in inventory.objects:

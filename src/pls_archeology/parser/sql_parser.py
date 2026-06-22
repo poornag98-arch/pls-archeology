@@ -30,7 +30,20 @@ def _skip(name: str) -> bool:
     u = name.upper()
     if u in _SKIP or len(u) <= 1:
         return True
-    return any(u.startswith(p) for p in _SKIP_PREFIX)
+    if any(u.startswith(p) for p in _SKIP_PREFIX):
+        return True
+    # PL/SQL local variables (v_, l_, p_, g_ prefixes) are not table names
+    if len(u) > 2 and u[1] == "_" and u[0] in "VLGCP":
+        return True
+    return False
+
+
+_PLSQL_INTO = re.compile(r"\bINTO\s+[\w\s,.:]+?\bFROM\b", re.IGNORECASE | re.DOTALL)
+
+
+def _strip_plsql_into(stmt: str) -> str:
+    """Remove the PL/SQL 'SELECT … INTO var FROM table' variable-capture clause."""
+    return _PLSQL_INTO.sub("FROM", stmt)
 
 
 def _extract_statements(source: str) -> list[tuple[str, TableAccess]]:
@@ -51,7 +64,7 @@ def extract_table_refs(source: str) -> list[TableRef]:
 
     for stmt, access in _extract_statements(source):
         try:
-            trees = sqlglot.parse(stmt, dialect="oracle", error_level=sqlglot.ErrorLevel.WARN)
+            trees = sqlglot.parse(_strip_plsql_into(stmt), dialect="oracle", error_level=sqlglot.ErrorLevel.WARN)
         except Exception:
             continue
         for tree in trees:
