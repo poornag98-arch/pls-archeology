@@ -2,11 +2,14 @@
 
 **Legacy PL/SQL Documentation & Migration Assistant**
 
-Oracle PL/SQL codebases age poorly. Business logic accumulates across hundreds of
-undocumented stored procedures; nobody knows what calls what; a migration to PostgreSQL
-feels impossible because the codebase is the only spec.
+Undocumented Oracle PL/SQL codebases are one of the most common blockers to a PostgreSQL
+migration: nobody knows what calls what, business logic is buried in procedural code, and
+the stored procedures are the only spec. `pls-archeology` ingests raw PL/SQL source, builds
+a static object inventory and dependency graph, then uses Claude to explain, score, and
+draft PostgreSQL equivalents — always grounded in what the parser extracted, never in
+what the LLM imagines.
 
-`pls-archeology` solves this in five layers, each grounded in the previous one:
+The pipeline runs in five layers, each built on the previous one:
 
 1. **Static extraction** — parse every `.sql`, `.pks`, `.pkb` file into a typed object
    inventory. This layer is the *single source of truth*: LLM steps never fabricate
@@ -44,6 +47,9 @@ To run with a real key:
 export ANTHROPIC_API_KEY=sk-ant-...     # or set in .env
 pls-arch analyze tests/fixtures --out demo.html
 ```
+
+[![Sample report — real output from claude-sonnet-4-6 on the bundled fixtures](examples/sample-report.jpg)](examples/sample-report.html)
+*Real (non-mock) output, top of report — [view full HTML report](examples/sample-report.html)*
 
 ---
 
@@ -202,10 +208,35 @@ the full suite uses `MockLLMClient` and `MockDraftClient`.
 
 ```
 pip install -e ".[dev]"
-pytest   # 181 tests, ~1.5 s
+pytest   # 181 tests, ~1.5 s, zero API calls
 ```
 
 See [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
+
+---
+
+## Limitations
+
+- **Partial PL/SQL parse coverage.** Sub-object extraction relies on a depth-counter
+  heuristic; parameter types are regex-extracted rather than AST-parsed; deeply nested
+  or unconventionally formatted code can confuse the splitter. Every extracted field
+  carries an `ExtractionConfidence` flag (`PARSED` vs `HEURISTIC`) so callers always
+  know the certainty level.
+- **Generated target code is draft-for-review only.** The PL/pgSQL output is seeded
+  by static analysis but written by an LLM. Treat it as a starting point: verify
+  business logic, column types, and constraint semantics against the target schema
+  before executing anything.
+- **sqlglot transpilation coverage is incomplete.** Complex Oracle SQL — multi-level
+  `CONNECT BY`, the `MODEL` clause, some window-function variants — may produce
+  incorrect PostgreSQL or fall through to the gap list. The gap list is intentionally
+  conservative: it flags constructs even when sqlglot attempted a conversion.
+- **Fixtures are synthetic.** The bundled `.sql`/`.pks`/`.pkb` files were written to
+  exercise the pipeline, not extracted from a real codebase. Scores and drafts in the
+  sample report reflect these simplified objects.
+- **Sample report reflects a single model run.** LLM output is non-deterministic;
+  re-running with the same key may produce different phrasing, risk flags, or draft
+  code. The static layers (parser, graph, scorecard, transpiler) are fully
+  deterministic and produce identical output on every run.
 
 ---
 
