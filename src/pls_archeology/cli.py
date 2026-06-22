@@ -23,6 +23,7 @@ def _run_analyze(args: argparse.Namespace) -> None:
     from pls_archeology.graph.builder import build_graph
     from pls_archeology.parser.extractor import extract_inventory
     from pls_archeology.parser.scorecard import build_scorecard
+    from pls_archeology.parser.transpiler import transpile_inventory
 
     source_dir = Path(args.dir).resolve()
     if not source_dir.is_dir():
@@ -46,13 +47,17 @@ def _run_analyze(args: argparse.Namespace) -> None:
     table_nodes = sum(1 for _, d in G.nodes(data=True) if d.get("node_type") == "table")
     _progress(f"{plsql_nodes} object nodes, {table_nodes} table nodes")
 
-    _progress("[3/5] Building migration scorecard …", end=" ")
+    _progress("[3/5] Static analysis (scorecard + transpilation) …", end=" ")
     scorecard = build_scorecard(inventory)
+    transpilations = transpile_inventory(inventory)
     r = scorecard.rollup
+    total_changed = sum(ot.statements_changed for ot in transpilations.values())
+    total_gaps = sum(len(ot.gaps) for ot in transpilations.values())
     _progress(
         f"low={r.by_complexity.get('low', 0)} "
         f"medium={r.by_complexity.get('medium', 0)} "
-        f"high={r.by_complexity.get('high', 0)}"
+        f"high={r.by_complexity.get('high', 0)} | "
+        f"{total_changed} SQL changes, {total_gaps} gaps"
     )
 
     if args.mock:
@@ -84,12 +89,16 @@ def _run_analyze(args: argparse.Namespace) -> None:
 
     if fmt in ("html", "both"):
         html_path = out_path if fmt == "html" else out_path.with_suffix(".html")
-        html_path.write_text(build_html(inventory, G, run, scorecard), encoding="utf-8")
+        html_path.write_text(
+            build_html(inventory, G, run, scorecard, transpilations), encoding="utf-8"
+        )
         _progress(f"[ok] HTML -> {html_path}")
 
     if fmt in ("md", "both"):
         md_path = out_path if fmt == "md" else out_path.with_suffix(".md")
-        md_path.write_text(build_markdown(inventory, G, run, scorecard), encoding="utf-8")
+        md_path.write_text(
+            build_markdown(inventory, G, run, scorecard, transpilations), encoding="utf-8"
+        )
         _progress(f"[ok] Markdown -> {md_path}")
 
     if fmt == "html":

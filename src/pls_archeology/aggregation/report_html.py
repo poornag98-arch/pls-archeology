@@ -15,6 +15,7 @@ from pls_archeology.analysis.models import AnalysisRun, ObjectAnalysis
 from pls_archeology.graph.mermaid import export_call_graph, export_table_graph
 from pls_archeology.parser.models import ObjectInventory, PlsqlObject
 from pls_archeology.parser.scorecard import ComplexityLevel, MigrationScore, Scorecard
+from pls_archeology.parser.transpiler import ObjectTranspilation
 from .stats import compute
 
 # ── CSS ───────────────────────────────────────────────────────────────────────
@@ -151,6 +152,29 @@ margin-bottom:4px;font-size:13px;color:var(--ok-txt)}
 /* ── error notice ── */
 .error-notice{background:#fef2f2;border:1px solid #fecaca;border-radius:8px;
 padding:12px 16px;color:#b91c1c;font-size:13px}
+
+/* ── transpilation ── */
+.transpil-pair{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px}
+@media(max-width:720px){.transpil-pair{grid-template-columns:1fr}}
+.code-block{border-radius:6px;overflow:hidden;border:1px solid var(--border)}
+.code-label{padding:4px 10px;font-size:10px;font-weight:700;letter-spacing:.5px;text-transform:uppercase}
+.oracle-label{background:#fef3c7;color:#92400e}
+.postgres-label{background:#dcfce7;color:#166534}
+.code-block pre{margin:0;padding:10px;font-size:11px;
+font-family:'SF Mono',Consolas,Monaco,monospace;
+background:var(--code-bg);overflow-x:auto;white-space:pre-wrap;
+word-break:break-word;line-height:1.5}
+.gap-item{display:flex;flex-direction:column;gap:3px;
+padding:8px 0;border-bottom:1px solid var(--border);font-size:13px}
+.gap-item:last-child{border-bottom:none}
+.gap-row1{display:flex;align-items:baseline;gap:8px}
+.gap-id{display:inline-block;padding:1px 7px;border-radius:4px;
+font-size:10px;font-weight:700;font-family:monospace;
+background:var(--h-bg);color:var(--h-txt);border:1px solid var(--h-bdr);white-space:nowrap}
+.gap-label{font-weight:600;color:var(--txt)}
+.gap-reason{color:var(--muted);font-size:12px;padding-left:2px}
+.gap-frag{font-family:monospace;font-size:10px;background:var(--code-bg);
+padding:2px 6px;border-radius:3px;color:var(--txt);margin-left:2px}
 """
 
 # ── helpers ──────────────────────────────────────────────────────────────────
@@ -263,11 +287,80 @@ def _anchor(obj: PlsqlObject) -> str:
 
 # ── per-object card ───────────────────────────────────────────────────────────
 
+def _transpil_subsection(ot: ObjectTranspilation) -> str:
+    parts: list[str] = [
+        '<div class="sub-section">'
+        '<div class="sub-section-header"><h4>SQL transpilation (Oracle → PostgreSQL)</h4>'
+        '<span class="badge badge-parser">📊 Parser + sqlglot</span></div>'
+    ]
+
+    # Before / after pairs (capped at 4 to keep cards readable)
+    if ot.transpiled:
+        parts.append(
+            f'<p style="font-size:12px;color:var(--muted);margin-bottom:8px">'
+            f'{ot.statements_changed} of {ot.statements_attempted} SQL '
+            f'statement{"s" if ot.statements_attempted != 1 else ""} changed during transpilation.</p>'
+        )
+        for r in ot.transpiled[:4]:
+            note_html = (
+                f'<div style="font-size:11px;color:var(--r-txt);padding:4px 0">'
+                f'&#9888; {_h(r.note)}</div>'
+            ) if r.note else ""
+            parts.append(
+                f'<div class="transpil-pair">'
+                f'<div class="code-block">'
+                f'<div class="code-label oracle-label">Before — Oracle</div>'
+                f'<pre>{_h(r.original_sql.strip())}</pre>'
+                f'</div>'
+                f'<div class="code-block">'
+                f'<div class="code-label postgres-label">After — PostgreSQL</div>'
+                f'<pre>{_h(r.postgres_sql.strip())}</pre>'
+                f'</div>'
+                f'</div>'
+                f'{note_html}'
+            )
+        if len(ot.transpiled) > 4:
+            parts.append(
+                f'<p style="font-size:12px;color:var(--muted)">'
+                f'… and {len(ot.transpiled) - 4} more changed statement(s).</p>'
+            )
+    else:
+        parts.append(
+            '<p style="font-size:12px;color:var(--muted)">'
+            'No portable SQL statements found that differ after transpilation.</p>'
+        )
+
+    # Gaps
+    if ot.gaps:
+        parts.append(
+            f'<div style="margin-top:12px;border-top:1px solid var(--border);padding-top:10px">'
+            f'<div style="font-size:13px;font-weight:600;color:var(--h-txt);margin-bottom:8px">'
+            f'&#128683; Cannot auto-transpile ({len(ot.gaps)} item{"s" if len(ot.gaps) != 1 else ""}) '
+            f'— manual rewrite required</div>'
+        )
+        gap_rows = "".join(
+            f'<div class="gap-item">'
+            f'<div class="gap-row1">'
+            f'<span class="gap-id">{_h(g.construct_id)}</span>'
+            f'<span class="gap-label">{_h(g.label)}</span>'
+            f'</div>'
+            f'<div class="gap-reason">{_h(g.reason)}</div>'
+            + (f'<div><code class="gap-frag">{_h(g.fragment)}</code></div>' if g.fragment and not g.fragment.startswith("[object") else "")
+            + '</div>'
+            for g in ot.gaps
+        )
+        parts.append(f'<div>{gap_rows}</div></div>')
+
+    parts.append("</div>")
+    return "".join(parts)
+
+
 def _obj_card(
     obj: PlsqlObject,
     analysis: ObjectAnalysis | None,
     errors: dict[str, str],
     score: MigrationScore | None = None,
+    transpilation: ObjectTranspilation | None = None,
 ) -> str:
     label = obj_label(obj)
     anchor = _anchor(obj)
@@ -434,13 +527,20 @@ def _obj_card(
 
     # Candidate tests (LLM)
     if analysis and analysis.candidate_tests:
-        tests = "".join(f'<div class="test-item">✓ {_h(t)}</div>' for t in analysis.candidate_tests)
+        tests = "".join(
+            f'<div class="test-item">&#10003; {_h(t)}</div>'
+            for t in analysis.candidate_tests
+        )
         parts.append(
             f'<div class="sub-section">'
             f'<div class="sub-section-header"><h4>Candidate tests</h4>'
-            f'<span class="badge badge-llm">🤖 LLM</span></div>'
+            f'<span class="badge badge-llm">&#129302; LLM</span></div>'
             f'<div>{tests}</div></div>'
         )
+
+    # Transpilation (static — sqlglot)
+    if transpilation:
+        parts.append(_transpil_subsection(transpilation))
 
     parts.append("</div>")  # close .card
     return "".join(parts)
@@ -475,6 +575,7 @@ def build_html(
     G: nx.MultiDiGraph,
     run: AnalysisRun,
     scorecard: Scorecard | None = None,
+    transpilations: dict[str, ObjectTranspilation] | None = None,
 ) -> str:
     stats = compute(inventory, G, run)
     by_label = dict(run.results)
@@ -563,6 +664,7 @@ def build_html(
             by_label.get(obj_label(obj)),
             run.errors,
             scorecard.scores.get(obj_label(obj)) if scorecard else None,
+            transpilations.get(obj_label(obj)) if transpilations else None,
         )
         for obj in sorted_objs
     )

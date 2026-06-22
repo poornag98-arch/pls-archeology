@@ -8,6 +8,7 @@ from pls_archeology.analysis.models import AnalysisRun, ObjectAnalysis
 from pls_archeology.graph.mermaid import export_call_graph, export_table_graph
 from pls_archeology.parser.models import ObjectInventory, PlsqlObject
 from pls_archeology.parser.scorecard import Scorecard
+from pls_archeology.parser.transpiler import ObjectTranspilation
 from .stats import compute
 
 
@@ -83,6 +84,7 @@ def build_markdown(
     G: nx.MultiDiGraph,
     run: AnalysisRun,
     scorecard: Scorecard | None = None,
+    transpilations: dict[str, ObjectTranspilation] | None = None,
 ) -> str:
     stats = compute(inventory, G, run)
     lines: list[str] = []
@@ -158,6 +160,7 @@ def build_markdown(
 
     by_label = {k: v for k, v in run.results.items()}
     sc_scores = scorecard.scores if scorecard else {}
+    tp_map = transpilations or {}
     for obj in sorted(inventory.objects, key=lambda o: (o.object_type.value, o.name)):
         from pls_archeology.analysis.analyzer import _label
         label = _label(obj)
@@ -169,9 +172,26 @@ def build_markdown(
             )
             hits = ", ".join(f"`{h.construct_id}`" for h in ms.construct_hits)
             sc_line = f"\n**Migration complexity** *(parser)*: {badge} (score {ms.raw_score}) — {hits}\n"
-            # Insert after the first heading line
             first_newline = section.index("\n")
             section = section[:first_newline] + sc_line + section[first_newline:]
+
+        ot = tp_map.get(label)
+        if ot:
+            xp_lines = []
+            if ot.transpiled:
+                xp_lines.append(f"\n**SQL transpilation** *(sqlglot)*: "
+                                 f"{ot.statements_changed}/{ot.statements_attempted} statement(s) changed\n")
+                for r in ot.transpiled[:2]:
+                    xp_lines.append(f"\n*Before (Oracle):*\n```sql\n{r.original_sql.strip()}\n```")
+                    xp_lines.append(f"*After (PostgreSQL):*\n```sql\n{r.postgres_sql.strip()}\n```\n")
+            if ot.gaps:
+                xp_lines.append(f"\n**Cannot auto-transpile** *(parser)*: "
+                                 f"{len(ot.gaps)} item(s) require manual rewrite\n")
+                for g in ot.gaps:
+                    xp_lines.append(f"- `{g.construct_id}` — {g.label}: {g.reason}")
+                xp_lines.append("")
+            section = section.rstrip("\n") + "\n" + "\n".join(xp_lines) + "\n---\n\n"
+
         lines.append(section)
 
     return "\n".join(lines)
